@@ -1,10 +1,53 @@
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+
+from django.db.models import F
+
 from .models import Item
+
+MAX_QUANTITY = 2_147_483_647  # the largest IntegerField value safe in every database
+MAX_PRICE = Decimal("99999999.99")  # the largest value Item.price can hold
+
+
+def find_item(name):
+    return Item.objects.filter(name__iexact=name.strip()).first()
+
+
+def not_found(name):
+    return {"error": f"No item named '{name}' exists in the inventory."}
+
+
+def read_quantity(value):
+    """Return (whole number, None), or (None, error message)."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None, f"Quantity must be a whole number, not {value}."
+    if value <= 0:
+        return None, f"Quantity must be positive, not {value}."
+    if value > MAX_QUANTITY:
+        return None, f"Quantity cannot be more than {MAX_QUANTITY}."
+    return value, None
+
+
+def read_price(value):
+    """Return (price rounded to cents, None), or (None, error message)."""
+    try:
+        price = Decimal(str(value))
+    except InvalidOperation:
+        return None, f"Price must be a number, not {value}."
+    if not price.is_finite():
+        return None, f"Price must be a number, not {value}."
+    if price < 0:
+        return None, f"Price cannot be negative, but {value} is."
+    if price > MAX_PRICE:
+        return None, f"Price cannot be more than {MAX_PRICE}."
+    return price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), None
 
 
 def check_stock(name):
-    item = Item.objects.filter(name__iexact=name).first()
+    item = find_item(name)
     if item is None:
-        return {"error": f"No item named '{name}' exists in the inventory."}
+        return not_found(name)
     return {"name": item.name, "quantity": item.quantity, "price": float(item.price)}
 
 
@@ -14,47 +57,62 @@ def list_items():
 
 
 def add_item(name, quantity, price=None):
-    if not name.strip():
+    name = name.strip()
+    if not name:
         return {"error": "Item name cannot be empty."}
-    if quantity <= 0:
-        return {"error": f"Cannot add {quantity}. Quantity must be positive."}
-    if price is not None and price < 0:
-        return {"error": f"Cannot set price to {price}. Price cannot be negative."}
-    item = Item.objects.filter(name__iexact=name).first()
-    if item is not None:
-        item.quantity += quantity
+    quantity, error = read_quantity(quantity)
+    if error is None and price is not None:
+        price, error = read_price(price)
+    if error is not None:
+        return {"error": error}
+
+    item = find_item(name)
+    created = item is None
+    if created:
+        item = Item.objects.create(name=name, quantity=quantity, price=price or 0)
+    else:
+        # The database does the sum, so changes made at the same time all count.
+        changes = {"quantity": F("quantity") + quantity}
         if price is not None:
-            item.price = price
-        item.save()
-        return {"name": item.name, "quantity": item.quantity, "price": float(item.price), "created": False}
-    item = Item.objects.create(name=name, quantity=quantity, price=price or 0.00)
-    return {"name": item.name, "quantity": item.quantity, "price": float(item.price), "created": True}
+            changes["price"] = price
+        if not Item.objects.filter(pk=item.pk).update(**changes):
+            return not_found(name)
+        item.refresh_from_db()
+    return {"name": item.name, "quantity": item.quantity, "price": float(item.price), "created": created}
+
 
 def remove_stock(name, quantity):
     """Take a quantity out of stock."""
-    if quantity <= 0:
-        return {"error": f"Cannot remove {quantity}. Quantity must be positive."}
-    item = Item.objects.filter(name__iexact=name).first()
+    quantity, error = read_quantity(quantity)
+    if error is not None:
+        return {"error": error}
+    item = find_item(name)
     if item is None:
-        return {"error": f"No item named '{name}' exists in the inventory."}
-    if quantity > item.quantity:
-        return {
-            "error": f"Cannot remove {quantity}. Only {item.quantity} in stock.",
-            "name": item.name,
-            "quantity": item.quantity,
-        }
-    item.quantity -= quantity
-    item.save()
-    return {"name": item.name, "quantity": item.quantity}
+        return not_found(name)
+    # Check and subtract in one step, so two removals can't both use the same stock.
+    removed = Item.objects.filter(pk=item.pk, quantity__gte=quantity).update(
+        quantity=F("quantity") - quantity
+    )
+    item = Item.objects.filter(pk=item.pk).first()
+    if removed:
+        # The item can only be missing here if it was deleted a moment later.
+        return {"name": item.name, "quantity": item.quantity} if item else {"name": name, "quantity": 0}
+    if item is None:
+        return not_found(name)
+    return {
+        "error": f"Cannot remove {quantity}. Only {item.quantity} in stock.",
+        "name": item.name,
+        "quantity": item.quantity,
+    }
 
 
 def delete_item(name):
     """Remove an item from the inventory entirely."""
-    item = Item.objects.filter(name__iexact=name).first()
+    item = find_item(name)
     if item is None:
-        return {"error": f"No item named '{name}' exists in the inventory."}
+        return not_found(name)
     item.delete()
-    return {"deleted": name}
+    return {"deleted": item.name}
 
 
 TOOL_DECLARATIONS = [

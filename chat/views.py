@@ -1,8 +1,9 @@
 import logging
 
 from django.shortcuts import redirect, render
+from django.views.decorators.http import require_POST
 
-from .agent import run_agent
+from .agent import CHECK_STOCK_FIRST, StockMayHaveChanged, run_agent
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +23,9 @@ def chat_view(request):
             try:
                 answer, new_id = run_agent(user_message, interaction_id)
                 request.session["interaction_id"] = new_id
+            except StockMayHaveChanged:
+                logger.exception("The agent failed after changing the stock")
+                answer = f"Something went wrong. {CHECK_STOCK_FIRST}"
             except Exception:
                 # The details are for the server log only, never for the user.
                 logger.exception("The agent failed to answer a message")
@@ -42,6 +46,9 @@ def chat_view(request):
 
 
 
+@require_POST
 def reset_view(request):
-    request.session.flush()
+    """Clear the chat only. The admin login lives in the same session."""
+    request.session.pop("history", None)
+    request.session.pop("interaction_id", None)
     return redirect("chat")

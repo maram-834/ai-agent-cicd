@@ -14,7 +14,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from django.conf import settings
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.contrib.auth import get_user_model
+from django.test import Client, SimpleTestCase, TestCase, override_settings
+
+from .agent import CHECK_STOCK_FIRST, StockMayHaveChanged
 
 SETTINGS_FILE = Path(settings.BASE_DIR) / "config" / "settings.py"
 
@@ -106,6 +109,43 @@ class ChatErrorTests(TestCase):
         with patch("chat.views.run_agent", return_value=("10 hammers", "id-1")):
             response = self.client.post("/", {"message": "hello"}, follow=True)
         self.assertContains(response, "10 hammers")
+
+
+    def test_user_is_told_to_check_the_stock_if_it_may_have_changed(self):
+        with (
+            patch("chat.views.run_agent", side_effect=StockMayHaveChanged),
+            self.assertLogs("chat.views", "ERROR"),
+        ):
+            response = self.client.post("/", {"message": "hello"}, follow=True)
+        self.assertContains(response, CHECK_STOCK_FIRST)
+        self.assertNotContains(response, "Something went wrong. Please try again.")
+
+
+class StartOverTests(TestCase):
+    def setUp(self):
+        admin = get_user_model().objects.create_superuser("admin", password="pw")
+        self.client.force_login(admin)
+        with patch("chat.views.run_agent", return_value=("10 hammers", "id-1")):
+            self.client.post("/", {"message": "hello"})
+
+    def test_clears_the_chat_but_keeps_the_admin_login(self):
+        self.assertRedirects(self.client.post("/reset/"), "/")
+        self.assertNotIn("history", self.client.session)
+        self.assertNotIn("interaction_id", self.client.session)
+        self.assertEqual(self.client.get("/admin/").status_code, 200)
+
+    def test_opening_the_link_does_nothing(self):
+        self.assertEqual(self.client.get("/reset/").status_code, 405)
+        self.assertIn("history", self.client.session)
+
+    def test_another_site_cannot_trigger_it(self):
+        strict = Client(enforce_csrf_checks=True)
+        strict.cookies = self.client.cookies
+        self.assertEqual(strict.post("/reset/").status_code, 403)
+        self.assertIn("history", self.client.session)
+
+    def test_page_has_a_button_for_it(self):
+        self.assertContains(self.client.get("/"), '<form method="post" action="/reset/">')
 
 
 class AdminStylingTests(TestCase):

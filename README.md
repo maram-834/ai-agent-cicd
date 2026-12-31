@@ -45,10 +45,10 @@ You need Docker and a [Gemini API key](https://aistudio.google.com/apikey).
 git clone https://github.com/maram-834/ai-agent-cicd.git
 cd ai-agent-cicd
 docker build -t ai-agent .
-docker run -p 8000:8000 -e GEMINI_API_KEY=your_key ai-agent
+docker run -p 127.0.0.1:8000:8000 -e GEMINI_API_KEY=your_key ai-agent
 ```
 
-Then open http://localhost:8000.
+Then open http://localhost:8000. The `127.0.0.1` keeps the app reachable from your own computer only.
 
 To manage items at http://localhost:8000/admin, create an admin user:
 
@@ -65,12 +65,13 @@ The app runs without any of these. Set them with `-e NAME=value` in `docker run`
 |---|---|---|
 | `DJANGO_SECRET_KEY` | random at each start | Signs sessions. Set a long random value to keep admin logins and chat history across restarts |
 | `DJANGO_DEBUG` | off | `true` shows detailed error pages. Never use it on a public server |
-| `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1]` | Comma-separated host names the app answers to. Needed to open it from another address |
+| `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1]` | Comma-separated host names the app answers to. Needed to open it from another address, but read the limitations below first |
 
 If the agent fails, the user sees a general message and the details go to the log (`docker logs CONTAINER_NAME`).
 
 ## Limitations
 
 - It is set up for local use: Django's development server and SQLite.
+- There is no login on the chat. Anyone who can open the page can change or delete stock, so don't expose the app online or to a network you don't trust.
 - Data is lost when the container is removed, because the database lives inside it.
 - The automated tests cover the five tools, the agent loop, the security settings and basic page loading. They use a fake Gemini client, so the model's real answers are not tested.

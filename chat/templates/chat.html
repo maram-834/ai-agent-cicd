@@ -20,17 +20,20 @@
     <div class="msg {{ message.role }}">{{ message.text }}</div>
 {% endfor %}
 
-<form method="post">
+<form method="post" id="chat-form">
     {% csrf_token %}
     <input type="text" name="message" placeholder="Ask about the inventory..." autofocus>
     <button type="submit">Send</button>
 </form>
 
-<p><a href="{% url 'reset' %}">Start over</a></p>
+<form method="post" action="{% url 'reset' %}">
+    {% csrf_token %}
+    <button type="submit">Start over</button>
+</form>
 
 <script>
-    const button = document.querySelector('form button');
-    document.querySelector('form').addEventListener('submit', () => {
+    const button = document.querySelector('#chat-form button');
+    document.querySelector('#chat-form').addEventListener('submit', () => {
         button.disabled = true;
         button.textContent = 'Thinking...';
     });

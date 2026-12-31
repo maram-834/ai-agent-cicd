@@ -7,6 +7,7 @@ Run with:  python manage.py test
 """
 import json
 import os
+import socket
 
 # chat/agent.py creates a Gemini client on import. Replace any real key so that
 # nothing here could ever use it. No request is made.
@@ -16,7 +17,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 
 from . import agent
 from .models import Item
@@ -30,21 +31,29 @@ def tool_call(name, call_id="call-1", /, **arguments):
 
 def tool_reply(*calls):
     """A Gemini reply that asks for one or more tools."""
-    return SimpleNamespace(steps=list(calls), output_text=None)
+    return SimpleNamespace(steps=list(calls), output_text="", status="requires_action")
 
 
-def text_reply(text):
+def text_reply(text, status="completed"):
     """A Gemini reply that answers the user."""
     return SimpleNamespace(
-        steps=[SimpleNamespace(type="model_output")], output_text=text
+        steps=[SimpleNamespace(type="model_output")], output_text=text, status=status
     )
+
+
+class GeminiError(Exception):
+    """An error reply from Gemini. The real ones carry a status_code too."""
+
+    def __init__(self, status_code):
+        super().__init__(f"secret-detail {status_code}")
+        self.status_code = status_code
 
 
 class FakeGemini:
     """Stands in for genai.Client: gives scripted replies and records requests.
 
     Replies get the ids "reply-1", "reply-2" and so on, in order. Asking for
-    more replies than were scripted fails the test.
+    more replies than were scripted fails the test. A scripted exception is raised.
     """
 
     def __init__(self, *replies):
@@ -58,6 +67,8 @@ class FakeGemini:
         if number > len(self.replies):
             raise AssertionError(f"Unexpected request number {number} to Gemini")
         reply = self.replies[number - 1]
+        if isinstance(reply, Exception):
+            raise reply
         reply.id = f"reply-{number}"
         return reply
 
@@ -186,7 +197,7 @@ class RunAgentTests(TestCase):
             text_reply("How many hammers?"),
         )
 
-        with self.assertLogs("chat.agent", "ERROR"):
+        with self.assertLogs("chat.agent", "WARNING"):
             result = agent.run_agent("Remove some hammers")
 
         self.assertEqual(result, ("How many hammers?", "reply-2"))
@@ -216,10 +227,12 @@ class RunAgentTests(TestCase):
     def test_stops_after_five_rounds_of_tools(self):
         gemini = self.use_gemini(*self.remove_one_hammer(6))
 
-        answer, interaction_id = agent.run_agent("Remove hammers")
+        answer, interaction_id = agent.run_agent("Remove hammers", "earlier-chat")
 
         self.assertIn("I got stuck", answer)
-        self.assertEqual(interaction_id, "reply-6")
+        self.assertIn(agent.CHECK_STOCK_FIRST, answer)
+        # Not "reply-6": its tool call was never answered.
+        self.assertEqual(interaction_id, "earlier-chat")
         self.assertEqual(len(gemini.requests), 6)
         # The tools ran five times. The sixth request for a tool was not run.
         self.assertHammers(5)
@@ -231,3 +244,150 @@ class RunAgentTests(TestCase):
 
         self.assertEqual(result, ("5 hammers left.", "reply-6"))
         self.assertHammers(5)
+
+    def test_stuck_without_a_change_does_not_warn_about_the_stock(self):
+        self.use_gemini(*[tool_reply(tool_call("list_items")) for _ in range(6)])
+
+        answer, interaction_id = agent.run_agent("List everything")
+
+        self.assertIn("Please try rephrasing", answer)
+        self.assertNotIn(agent.CHECK_STOCK_FIRST, answer)
+        self.assertIsNone(interaction_id)
+
+    # Gemini fails after a tool ran
+
+    def test_failure_after_a_change_says_the_stock_may_have_changed(self):
+        self.use_gemini(
+            tool_reply(tool_call("remove_stock", name="Hammer", quantity=4)),
+            TimeoutError(),
+        )
+        with self.assertRaises(agent.StockMayHaveChanged):
+            agent.run_agent("Remove 4 hammers")
+        self.assertHammers(6)
+
+    def test_every_changing_tool_counts_as_a_change(self):
+        for call in (
+            tool_call("add_item", name="Drill", quantity=1),
+            tool_call("remove_stock", name="Hammer", quantity=1),
+            tool_call("delete_item", name="Hammer"),
+        ):
+            with self.subTest(tool=call.name):
+                self.use_gemini(tool_reply(call), TimeoutError())
+                with self.assertRaises(agent.StockMayHaveChanged):
+                    agent.run_agent("Change something")
+
+    def test_failure_without_a_change_is_an_ordinary_error(self):
+        for call in (
+            tool_call("check_stock", name="Hammer"),
+            tool_call("remove_stock", name="Hammer", quantity=11),
+        ):
+            with self.subTest(tool=call.name):
+                self.use_gemini(tool_reply(call), TimeoutError())
+                with self.assertRaises(TimeoutError):
+                    agent.run_agent("Do something")
+
+    # Earlier conversation that Gemini won't continue
+
+    def test_rejected_conversation_is_replaced_by_a_new_one(self):
+        for status in (400, 403, 404, 500):
+            with self.subTest(status=status):
+                gemini = self.use_gemini(GeminiError(status), text_reply("10 hammers."))
+                with self.assertLogs("chat.agent", "WARNING"):
+                    answer, interaction_id = agent.run_agent("How many?", "expired-chat")
+
+                self.assertIn("10 hammers.", answer)
+                self.assertIn("this is a new chat", answer)
+                self.assertEqual(interaction_id, "reply-2")
+                self.assertEqual(
+                    [r["previous_interaction_id"] for r in gemini.requests],
+                    ["expired-chat", None],
+                )
+
+    def test_temporary_errors_do_not_drop_the_conversation(self):
+        for error in (GeminiError(408), GeminiError(429), TimeoutError()):
+            with self.subTest(error=error):
+                gemini = self.use_gemini(error)
+                with self.assertRaises(type(error)):
+                    agent.run_agent("How many?", "earlier-chat")
+                self.assertEqual(len(gemini.requests), 1)
+
+    def test_error_in_a_new_conversation_is_not_retried(self):
+        gemini = self.use_gemini(GeminiError(400))
+        with self.assertRaises(GeminiError):
+            agent.run_agent("How many?")
+        self.assertEqual(len(gemini.requests), 1)
+
+    def test_stuck_after_a_rejected_conversation_does_not_return_its_id(self):
+        self.use_gemini(
+            GeminiError(404), *[tool_reply(tool_call("list_items")) for _ in range(6)]
+        )
+        with self.assertLogs("chat.agent", "WARNING"):
+            _, interaction_id = agent.run_agent("List everything", "expired-chat")
+        self.assertIsNone(interaction_id)
+
+    # Reply without an answer
+
+    def test_reply_without_an_answer_is_explained(self):
+        for reply in (
+            text_reply("", "incomplete"),
+            text_reply(None),
+            text_reply("half an ans", "failed"),
+        ):
+            with self.subTest(reply=reply):
+                self.use_gemini(reply)
+                with self.assertLogs("chat.agent", "ERROR"):
+                    result = agent.run_agent("Hello", "earlier-chat")
+                self.assertEqual(
+                    result, ("I didn't get an answer. Please try again.", "earlier-chat")
+                )
+
+    def test_reply_without_an_answer_after_a_change_says_to_check_the_stock(self):
+        self.use_gemini(
+            tool_reply(tool_call("remove_stock", name="Hammer", quantity=4)),
+            text_reply("", "incomplete"),
+        )
+        with self.assertLogs("chat.agent", "ERROR"):
+            answer, _ = agent.run_agent("Remove 4 hammers")
+        self.assertIn(agent.CHECK_STOCK_FIRST, answer)
+
+    # What Gemini is told
+
+    def test_internal_error_details_are_not_sent_to_gemini(self):
+        def broken_tool():
+            raise RuntimeError("secret-detail")
+
+        gemini = self.use_gemini(tool_reply(tool_call("list_items")), text_reply("Sorry."))
+        with (
+            patch.dict(agent.TOOL_FUNCTIONS, {"list_items": broken_tool}),
+            self.assertLogs("chat.agent", "ERROR") as logs,
+        ):
+            agent.run_agent("List everything")
+
+        sent = gemini.requests[1]["input"][0]["result"][0]["text"]
+        self.assertIn("list_items", sent)
+        self.assertNotIn("secret-detail", sent)
+        self.assertIn("secret-detail", logs.output[0])
+
+    def test_prompt_says_never_to_assume_a_vat_rate(self):
+        self.assertIn("Never assume a rate", agent.SYSTEM_PROMPT)
+        self.assertIn("say that VAT is not included", agent.SYSTEM_PROMPT)
+
+
+class TimeoutTests(SimpleTestCase):
+    def test_request_that_is_never_answered_fails(self):
+        """A real request to a local server that accepts it and stays silent."""
+        self.assertEqual(agent.client._api_client._http_options.timeout, 60_000)
+
+        with socket.create_server(("127.0.0.1", 0)) as silent_server:
+            port = silent_server.getsockname()[1]
+            silent = agent.genai.Client(
+                api_key="dummy-key-for-tests",
+                http_options={
+                    "base_url": f"http://127.0.0.1:{port}",
+                    "timeout": 200,
+                    "retry_options": {"attempts": 0},
+                },
+            )
+            with patch.object(agent, "client", silent):
+                with self.assertRaisesRegex(Exception, "timed out"):
+                    agent.run_agent("Hello")

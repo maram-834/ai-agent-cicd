@@ -9,11 +9,25 @@ import os
 os.environ["GEMINI_API_KEY"] = "dummy-key-for-tests"
 
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.test import TestCase
 
+from . import tools
 from .models import Item
 from .tools import add_item, check_stock, delete_item, list_items, remove_stock
+
+
+def change_after_lookup(**changes):
+    """Another request changes the item just after a tool has looked it up."""
+    real_find_item = tools.find_item
+
+    def find_item(name):
+        item = real_find_item(name)
+        Item.objects.filter(pk=item.pk).update(**changes)
+        return item
+
+    return patch.object(tools, "find_item", find_item)
 
 
 class ToolTestCase(TestCase):
@@ -55,6 +69,9 @@ class CheckStockTests(ToolTestCase):
         self.assertEqual(
             check_stock("Drill"), {"name": "Drill", "quantity": 0, "price": 45.0}
         )
+
+    def test_ignores_spaces_around_the_name(self):
+        self.assertEqual(check_stock(" Hammer ")["name"], "Hammer")
 
     def test_unknown_item_returns_error(self):
         self.assertUnknownItem(check_stock("Saw"), "Saw")
@@ -141,6 +158,37 @@ class AddItemTests(ToolTestCase):
     def test_spaces_only_name_is_rejected(self):
         self.assertRejected(add_item("   ", 3, 5))
 
+    def test_spaces_around_the_name_do_not_make_a_new_item(self):
+        self.assertFalse(add_item(" Hammer ", 5)["created"])
+        self.assertInventory(("Hammer", 15, "12.50"))
+
+    def test_new_item_is_saved_without_spaces_around_the_name(self):
+        self.assertEqual(add_item(" Drill ", 3)["name"], "Drill")
+        self.assertInventory(("Hammer", 10, "12.50"), ("Drill", 3, "0"))
+
+    def test_change_made_at_the_same_time_is_kept(self):
+        with change_after_lookup(quantity=4):
+            self.assertEqual(add_item("Hammer", 5)["quantity"], 9)
+        self.assertInventory(("Hammer", 9, "12.50"))
+
+    def test_reported_price_is_the_saved_price(self):
+        self.assertEqual(add_item("Drill", 3, 12.349)["price"], 12.35)
+        self.assertEqual(add_item("Hammer", 5, 9.999)["price"], 10.0)
+        self.assertInventory(("Hammer", 15, "10.00"), ("Drill", 3, "12.35"))
+
+    def test_impossible_prices_are_rejected(self):
+        for price in (float("nan"), float("inf"), 100_000_000, "cheap"):
+            with self.subTest(price=price):
+                self.assertRejected(add_item("Hammer", 3, price))
+
+    def test_whole_number_written_as_a_decimal_is_accepted(self):
+        self.assertEqual(add_item("Hammer", 5.0)["quantity"], 15)
+
+    def test_impossible_quantities_are_rejected(self):
+        for quantity in (0.5, 2.5, float("nan"), float("inf"), "five", None, True, 10**19):
+            with self.subTest(quantity=quantity):
+                self.assertRejected(add_item("Hammer", quantity))
+
 
 class RemoveStockTests(ToolTestCase):
     def test_lowers_quantity_and_keeps_price(self):
@@ -175,6 +223,23 @@ class RemoveStockTests(ToolTestCase):
     def test_negative_quantity_is_rejected(self):
         self.assertRejected(remove_stock("Hammer", -5))
 
+    def test_fractional_quantity_is_rejected(self):
+        self.assertRejected(remove_stock("Hammer", 2.5))
+
+    def test_ignores_spaces_around_the_name(self):
+        self.assertEqual(remove_stock(" Hammer ", 4), {"name": "Hammer", "quantity": 6})
+
+    def test_change_made_at_the_same_time_is_kept(self):
+        with change_after_lookup(quantity=7):
+            self.assertEqual(remove_stock("Hammer", 5)["quantity"], 2)
+        self.assertInventory(("Hammer", 2, "12.50"))
+
+    def test_stock_used_up_at_the_same_time_is_not_removed_twice(self):
+        with change_after_lookup(quantity=4):
+            result = remove_stock("Hammer", 6)
+        self.assertIn("Only 4 in stock", result["error"])
+        self.assertInventory(("Hammer", 4, "12.50"))
+
 
 class DeleteItemTests(ToolTestCase):
     def test_deletes_only_the_named_item(self):
@@ -184,6 +249,10 @@ class DeleteItemTests(ToolTestCase):
 
     def test_ignores_letter_case(self):
         self.assertNotIn("error", delete_item("hammer"))
+        self.assertInventory()
+
+    def test_ignores_spaces_around_the_name(self):
+        self.assertNotIn("error", delete_item(" Hammer "))
         self.assertInventory()
 
     def test_unknown_item_returns_error(self):
