@@ -137,16 +137,23 @@ class RunAgentTests(TestCase):
 
     # Unknown tool
 
-    def test_unknown_tool_raises_key_error(self):
-        # Known bug: this records what happens today, not what should happen.
-        # The error should go back to Gemini as a tool result.
-        gemini = self.use_gemini(tool_reply(tool_call("sell_item", name="Hammer")))
+    def test_unknown_tool_is_reported_to_gemini(self):
+        gemini = self.use_gemini(
+            tool_reply(tool_call("sell_item", name="Hammer")),
+            text_reply("I can't sell items."),
+        )
 
-        with self.assertRaisesMessage(KeyError, "sell_item"):
-            agent.run_agent("Sell a hammer")
+        result = agent.run_agent("Sell a hammer")
 
-        self.assertEqual(len(gemini.requests), 1)
+        self.assertEqual(result, ("I can't sell items.", "reply-2"))
         self.assertHammers(10)
+        [sent] = gemini.requests[1]["input"]
+        self.assertToolResult(
+            sent,
+            "sell_item",
+            "call-1",
+            {"error": "There is no tool named 'sell_item'."},
+        )
 
     # Tool error
 
@@ -172,16 +179,23 @@ class RunAgentTests(TestCase):
             },
         )
 
-    def test_exception_raised_by_a_tool_stops_the_agent(self):
-        # Known bug: this records what happens today, not what should happen.
-        # Here Gemini leaves out a required argument, so the tool can't run.
-        gemini = self.use_gemini(tool_reply(tool_call("remove_stock", name="Hammer")))
+    def test_exception_raised_by_a_tool_is_reported_to_gemini(self):
+        # Gemini leaves out a required argument, so the tool can't run.
+        gemini = self.use_gemini(
+            tool_reply(tool_call("remove_stock", name="Hammer")),
+            text_reply("How many hammers?"),
+        )
 
-        with self.assertRaisesMessage(TypeError, "quantity"):
-            agent.run_agent("Remove some hammers")
+        with self.assertLogs("chat.agent", "ERROR"):
+            result = agent.run_agent("Remove some hammers")
 
-        self.assertEqual(len(gemini.requests), 1)
+        self.assertEqual(result, ("How many hammers?", "reply-2"))
         self.assertHammers(10)
+        [sent] = gemini.requests[1]["input"]
+        self.assertEqual(sent["call_id"], "call-1")
+        error = json.loads(sent["result"][0]["text"])["error"]
+        self.assertIn("remove_stock", error)
+        self.assertIn("quantity", error)
 
     # Limit of 5 rounds
 
@@ -210,13 +224,10 @@ class RunAgentTests(TestCase):
         # The tools ran five times. The sixth request for a tool was not run.
         self.assertHammers(5)
 
-    def test_answer_after_the_fifth_round_is_thrown_away(self):
-        # Known bug: this records what happens today, not what should happen.
-        # Gemini did answer, but the loop ends without looking at the last reply.
+    def test_answer_after_five_rounds_is_returned(self):
         self.use_gemini(*self.remove_one_hammer(5), text_reply("5 hammers left."))
 
-        answer, interaction_id = agent.run_agent("Remove hammers")
+        result = agent.run_agent("Remove hammers")
 
-        self.assertIn("I got stuck", answer)
-        self.assertEqual(interaction_id, "reply-6")
+        self.assertEqual(result, ("5 hammers left.", "reply-6"))
         self.assertHammers(5)
