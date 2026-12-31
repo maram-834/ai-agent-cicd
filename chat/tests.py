@@ -1,9 +1,6 @@
 """Tests for the inventory tools in chat/tools.py.
 
 Run with:  python manage.py test
-
-Tests marked @expectedFailure describe the correct behaviour for a known bug.
-When the bug is fixed the test reports "unexpected success": remove the mark.
 """
 import os
 
@@ -12,7 +9,6 @@ import os
 os.environ["GEMINI_API_KEY"] = "dummy-key-for-tests"
 
 from decimal import Decimal
-from unittest import expectedFailure
 
 from django.test import TestCase
 
@@ -121,35 +117,27 @@ class AddItemTests(ToolTestCase):
         self.assertEqual(add_item("Hammer", 5, 0)["price"], 0.0)
         self.assertInventory(("Hammer", 15, "0"))
 
-    @expectedFailure
     def test_zero_quantity_is_rejected_for_new_item(self):
         self.assertRejected(add_item("Drill", 0))
 
-    @expectedFailure
     def test_zero_quantity_is_rejected_for_existing_item(self):
         self.assertRejected(add_item("Hammer", 0))
 
-    @expectedFailure
     def test_negative_quantity_is_rejected_for_new_item(self):
         self.assertRejected(add_item("Drill", -5))
 
-    @expectedFailure
     def test_negative_quantity_is_rejected_for_existing_item(self):
         self.assertRejected(add_item("Hammer", -5))
 
-    @expectedFailure
     def test_negative_price_is_rejected_for_new_item(self):
         self.assertRejected(add_item("Drill", 3, -5))
 
-    @expectedFailure
     def test_negative_price_is_rejected_for_existing_item(self):
         self.assertRejected(add_item("Hammer", 3, -5))
 
-    @expectedFailure
     def test_empty_name_is_rejected(self):
         self.assertRejected(add_item("", 3, 5))
 
-    @expectedFailure
     def test_spaces_only_name_is_rejected(self):
         self.assertRejected(add_item("   ", 3, 5))
 
@@ -181,11 +169,9 @@ class RemoveStockTests(ToolTestCase):
     def test_unknown_item_returns_error(self):
         self.assertUnknownItem(remove_stock("Saw", 1), "Saw")
 
-    @expectedFailure
     def test_zero_quantity_is_rejected(self):
         self.assertRejected(remove_stock("Hammer", 0))
 
-    @expectedFailure
     def test_negative_quantity_is_rejected(self):
         self.assertRejected(remove_stock("Hammer", -5))
 

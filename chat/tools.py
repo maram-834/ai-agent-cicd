@@ -14,6 +14,12 @@ def list_items():
 
 
 def add_item(name, quantity, price=None):
+    if not name.strip():
+        return {"error": "Item name cannot be empty."}
+    if quantity <= 0:
+        return {"error": f"Cannot add {quantity}. Quantity must be positive."}
+    if price is not None and price < 0:
+        return {"error": f"Cannot set price to {price}. Price cannot be negative."}
     item = Item.objects.filter(name__iexact=name).first()
     if item is not None:
         item.quantity += quantity
@@ -26,6 +32,8 @@ def add_item(name, quantity, price=None):
 
 def remove_stock(name, quantity):
     """Take a quantity out of stock."""
+    if quantity <= 0:
+        return {"error": f"Cannot remove {quantity}. Quantity must be positive."}
     item = Item.objects.filter(name__iexact=name).first()
     if item is None:
         return {"error": f"No item named '{name}' exists in the inventory."}

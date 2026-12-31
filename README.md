@@ -33,7 +33,7 @@ The agent loop is in [`chat/agent.py`](chat/agent.py) and the tools are in [`cha
 
 Every push to `main` runs [the workflow](.github/workflows/ci.yml), which:
 
-1. installs the dependencies and runs Django's system check
+1. installs the dependencies and runs Django's system check and the tests
 2. builds the Docker image and pushes it to GitHub Container Registry
 3. pulls the new image on a self-hosted runner and replaces the running container
 
@@ -61,4 +61,4 @@ docker exec -it CONTAINER_NAME python manage.py createsuperuser
 
 - It is set up for local use: Django's development server, debug mode and SQLite.
 - Data is lost when the container is removed, because the database lives inside it.
-- There are no automated tests of the tools yet.
+- The automated tests cover the five tools, but not the agent loop or the web pages.
