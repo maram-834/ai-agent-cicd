@@ -1,0 +1,123 @@
+"""Tests for the security settings and for what users see when something fails.
+
+Run with:  python manage.py test
+"""
+import os
+
+# The views load chat/agent.py, which creates a Gemini client on import.
+# Replace any real key so that nothing here could ever use it. No request is made.
+os.environ["GEMINI_API_KEY"] = "dummy-key-for-tests"
+
+import re
+import runpy
+from pathlib import Path
+from unittest.mock import patch
+
+from django.conf import settings
+from django.test import SimpleTestCase, TestCase, override_settings
+
+SETTINGS_FILE = Path(settings.BASE_DIR) / "config" / "settings.py"
+
+
+def load_settings(**env):
+    """Run settings.py with only these DJANGO_* variables, ignoring any .env file."""
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("DJANGO_")}
+    with (
+        patch.dict(os.environ, {**clean, **env}, clear=True),
+        patch("dotenv.load_dotenv"),
+    ):
+        return runpy.run_path(str(SETTINGS_FILE))
+
+
+class SecretKeyTests(SimpleTestCase):
+    def test_no_key_is_written_in_the_settings_file(self):
+        self.assertNotIn("django-insecure", SETTINGS_FILE.read_text())
+
+    def test_default_is_long_and_different_at_each_start(self):
+        first = load_settings()["SECRET_KEY"]
+        self.assertGreaterEqual(len(first), 50)
+        self.assertNotEqual(first, load_settings()["SECRET_KEY"])
+
+    def test_is_read_from_the_environment(self):
+        self.assertEqual(
+            load_settings(DJANGO_SECRET_KEY="my-key")["SECRET_KEY"], "my-key"
+        )
+
+    def test_empty_value_falls_back_to_a_random_key(self):
+        self.assertGreaterEqual(len(load_settings(DJANGO_SECRET_KEY="")["SECRET_KEY"]), 50)
+
+
+class DebugTests(SimpleTestCase):
+    def test_is_off_by_default(self):
+        self.assertIs(load_settings()["DEBUG"], False)
+
+    def test_can_be_turned_on(self):
+        for value in ("1", "true", "True", "yes", "on"):
+            with self.subTest(value=value):
+                self.assertIs(load_settings(DJANGO_DEBUG=value)["DEBUG"], True)
+
+    def test_anything_else_leaves_it_off(self):
+        for value in ("", "0", "false", "False", "no", "off", "ture"):
+            with self.subTest(value=value):
+                self.assertIs(load_settings(DJANGO_DEBUG=value)["DEBUG"], False)
+
+
+class AllowedHostsTests(TestCase):
+    LOCAL = ["localhost", "127.0.0.1", "[::1]"]
+
+    def test_default_is_this_machine_only(self):
+        self.assertEqual(load_settings()["ALLOWED_HOSTS"], self.LOCAL)
+
+    def test_empty_value_falls_back_to_the_default(self):
+        self.assertEqual(
+            load_settings(DJANGO_ALLOWED_HOSTS=" , ")["ALLOWED_HOSTS"], self.LOCAL
+        )
+
+    def test_is_read_as_a_comma_separated_list(self):
+        self.assertEqual(
+            load_settings(DJANGO_ALLOWED_HOSTS="a.com, b.com,")["ALLOWED_HOSTS"],
+            ["a.com", "b.com"],
+        )
+
+    def test_only_allowed_hosts_get_an_answer(self):
+        with override_settings(ALLOWED_HOSTS=load_settings()["ALLOWED_HOSTS"]):
+            for host in ("localhost:8000", "127.0.0.1:8000", "[::1]:8000"):
+                with self.subTest(host=host):
+                    self.assertEqual(self.client.get("/", headers={"host": host}).status_code, 200)
+            with self.assertLogs("django.security.DisallowedHost", "ERROR"):
+                response = self.client.get("/", headers={"host": "evil.example"})
+            self.assertEqual(response.status_code, 400)
+
+
+class ChatErrorTests(TestCase):
+    def test_user_sees_a_general_message_and_the_log_gets_the_details(self):
+        with (
+            patch("chat.views.run_agent", side_effect=RuntimeError("secret-detail")),
+            self.assertLogs("chat.views", "ERROR") as logs,
+        ):
+            response = self.client.post("/", {"message": "hello"}, follow=True)
+
+        self.assertContains(response, "Something went wrong. Please try again.")
+        self.assertNotContains(response, "secret-detail")
+        self.assertNotIn("secret-detail", str(self.client.session["history"]))
+        self.assertIn("secret-detail", logs.output[0])
+
+    def test_normal_answer_is_still_shown(self):
+        with patch("chat.views.run_agent", return_value=("10 hammers", "id-1")):
+            response = self.client.post("/", {"message": "hello"}, follow=True)
+        self.assertContains(response, "10 hammers")
+
+
+class AdminStylingTests(TestCase):
+    def test_admin_styles_are_served_with_debug_off(self):
+        self.assertIs(settings.DEBUG, False)
+        page = self.client.get("/admin/login/")
+        self.assertEqual(page.status_code, 200)
+
+        files = re.findall(r'(?:href|src)="(/static/[^"]+)"', page.text)
+        self.assertIn("/static/admin/css/base.css", files)
+        for url in files:
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.getvalue())

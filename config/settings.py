@@ -10,8 +10,12 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
+import os
 from pathlib import Path 
+
+from django.core.management.utils import get_random_secret_key
 from dotenv import load_dotenv 
+
 BASE_DIR = Path(__file__).resolve().parent.parent 
 load_dotenv(BASE_DIR / ".env")
 
@@ -23,13 +27,22 @@ load_dotenv(BASE_DIR / ".env")
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-(erk$#hkpl3w$j4ff%#r5^@@$e57*^=q1u&%p*7(!#19y@d$r!'
+# Every setting below works without any environment variables. See the README
+# for what each one does. An empty value counts as not set.
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+# Without a key, a random one is made at each start. That is safe, but sessions
+# (admin logins and chat history) then end whenever the app restarts.
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or get_random_secret_key()
 
-ALLOWED_HOSTS = ["*"]
+# Off unless it is clearly turned on, so a typo can't expose debug pages.
+DEBUG = os.environ.get("DJANGO_DEBUG", "").strip().lower() in ("1", "true", "yes", "on")
+
+# Comma-separated, for example: example.com,www.example.com
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",")
+    if host.strip()
+] or ["localhost", "127.0.0.1", "[::1]"]
 
 
 # Application definition
@@ -46,6 +59,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -120,6 +134,28 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+
+# runserver only serves static files in debug mode, so WhiteNoise serves them
+# (the admin's CSS and JavaScript). It reads them straight from the installed
+# apps, so there is no collectstatic step.
+WHITENOISE_USE_FINDERS = True
+
+
+# Logging
+# By default Django hides errors from the console when debug mode is off.
+# Keep them visible to whoever runs the app, for example in `docker logs`.
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'handlers': {
+        'console': {'class': 'logging.StreamHandler'},
+    },
+    'root': {'handlers': ['console'], 'level': 'WARNING'},
+    'loggers': {
+        'django': {'handlers': [], 'level': 'INFO'},
+    },
+}
 
 
 # Email

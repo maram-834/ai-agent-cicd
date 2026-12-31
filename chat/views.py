@@ -1,6 +1,12 @@
+import logging
+
 from django.shortcuts import redirect, render
 
 from .agent import run_agent
+
+logger = logging.getLogger(__name__)
+
+ERROR_MESSAGE = "Something went wrong. Please try again."
 
 
 def chat_view(request):
@@ -16,8 +22,10 @@ def chat_view(request):
             try:
                 answer, new_id = run_agent(user_message, interaction_id)
                 request.session["interaction_id"] = new_id
-            except Exception as exc:
-                answer = f"Something went wrong: {exc}"
+            except Exception:
+                # The details are for the server log only, never for the user.
+                logger.exception("The agent failed to answer a message")
+                answer = ERROR_MESSAGE
 
             history.append({"role": "agent", "text": answer})
             request.session["history"] = history

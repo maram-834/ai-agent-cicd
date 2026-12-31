@@ -57,8 +57,20 @@ docker ps
 docker exec -it CONTAINER_NAME python manage.py createsuperuser
 ```
 
+## Settings
+
+The app runs without any of these. Set them with `-e NAME=value` in `docker run`, or in a `.env` file when running without Docker.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `DJANGO_SECRET_KEY` | random at each start | Signs sessions. Set a long random value to keep admin logins and chat history across restarts |
+| `DJANGO_DEBUG` | off | `true` shows detailed error pages. Never use it on a public server |
+| `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1]` | Comma-separated host names the app answers to. Needed to open it from another address |
+
+If the agent fails, the user sees a general message and the details go to the log (`docker logs CONTAINER_NAME`).
+
 ## Limitations
 
-- It is set up for local use: Django's development server, debug mode and SQLite.
+- It is set up for local use: Django's development server and SQLite.
 - Data is lost when the container is removed, because the database lives inside it.
-- The automated tests cover the five tools, but not the agent loop or the web pages.
+- The automated tests cover the five tools, the security settings and basic page loading, but not the agent loop.
