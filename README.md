@@ -73,4 +73,4 @@ If the agent fails, the user sees a general message and the details go to the lo
 
 - It is set up for local use: Django's development server and SQLite.
 - Data is lost when the container is removed, because the database lives inside it.
-- The automated tests cover the five tools, the security settings and basic page loading, but not the agent loop.
+- The automated tests cover the five tools, the agent loop, the security settings and basic page loading. They use a fake Gemini client, so the model's real answers are not tested.
