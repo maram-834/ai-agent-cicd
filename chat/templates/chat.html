@@ -28,5 +28,18 @@
 
 <p><a href="{% url 'reset' %}">Start over</a></p>
 
+<script>
+    const button = document.querySelector('form button');
+    document.querySelector('form').addEventListener('submit', () => {
+        button.disabled = true;
+        button.textContent = 'Thinking...';
+    });
+    // Coming back with the Back button can restore the page as it was left.
+    window.addEventListener('pageshow', () => {
+        button.disabled = false;
+        button.textContent = 'Send';
+    });
+</script>
+
 </body>
 </html>
