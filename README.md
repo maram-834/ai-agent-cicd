@@ -69,9 +69,4 @@ The app runs without any of these. Set them with `-e NAME=value` in `docker run`
 
 If Gemini is busy, the app retries for up to about 30 seconds. If the agent still fails, the user is told what changed in the stock, if anything, and the details go to the log (`docker logs CONTAINER_NAME`).
 
-## Limitations
 
-- It is set up for local use: Django's development server and SQLite.
-- There is no login on the chat. Anyone who can open the page can change or delete stock, so don't expose the app online or to a network you don't trust.
-- Data is lost when the container is removed, because the database lives inside it.
-- The automated tests cover the five tools, the agent loop, the security settings and basic page loading. They use a fake Gemini client, so the model's real answers are not tested.
