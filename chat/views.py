@@ -3,11 +3,14 @@ import logging
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_POST
 
-from .agent import CHECK_STOCK_FIRST, StockMayHaveChanged, run_agent
+from .agent import FailedAfterChange, GeminiBusy, run_agent
 
 logger = logging.getLogger(__name__)
 
 ERROR_MESSAGE = "Something went wrong. Please try again."
+BUSY_MESSAGE = (
+    "Gemini is busy right now. Nothing was changed. Please try again in a minute."
+)
 
 
 def chat_view(request):
@@ -23,9 +26,12 @@ def chat_view(request):
             try:
                 answer, new_id = run_agent(user_message, interaction_id)
                 request.session["interaction_id"] = new_id
-            except StockMayHaveChanged:
+            except FailedAfterChange as exc:
                 logger.exception("The agent failed after changing the stock")
-                answer = f"Something went wrong. {CHECK_STOCK_FIRST}"
+                answer = str(exc)
+            except GeminiBusy:
+                logger.exception("Gemini stayed busy")
+                answer = BUSY_MESSAGE
             except Exception:
                 # The details are for the server log only, never for the user.
                 logger.exception("The agent failed to answer a message")

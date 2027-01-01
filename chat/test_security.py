@@ -17,7 +17,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 
-from .agent import CHECK_STOCK_FIRST, StockMayHaveChanged
+from .agent import FailedAfterChange, GeminiBusy
 
 SETTINGS_FILE = Path(settings.BASE_DIR) / "config" / "settings.py"
 
@@ -111,14 +111,31 @@ class ChatErrorTests(TestCase):
         self.assertContains(response, "10 hammers")
 
 
-    def test_user_is_told_to_check_the_stock_if_it_may_have_changed(self):
+    def test_user_is_told_what_changed_if_the_agent_failed_afterwards(self):
+        error = FailedAfterChange("Added. Hammer: 10 in stock.")
         with (
-            patch("chat.views.run_agent", side_effect=StockMayHaveChanged),
+            patch("chat.views.run_agent", side_effect=error),
             self.assertLogs("chat.views", "ERROR"),
         ):
             response = self.client.post("/", {"message": "hello"}, follow=True)
-        self.assertContains(response, CHECK_STOCK_FIRST)
-        self.assertNotContains(response, "Something went wrong. Please try again.")
+        self.assertContains(response, "Added. Hammer: 10 in stock.")
+        self.assertNotContains(response, "Something went wrong")
+        self.assertNotContains(response, "may already have been applied")
+
+    def test_busy_gemini_is_explained_and_the_conversation_is_kept(self):
+        with patch("chat.views.run_agent", return_value=("10 hammers", "id-1")):
+            self.client.post("/", {"message": "hello"})
+        with (
+            patch("chat.views.run_agent", side_effect=GeminiBusy),
+            self.assertLogs("chat.views", "ERROR"),
+        ):
+            response = self.client.post("/", {"message": "and now?"}, follow=True)
+        self.assertContains(
+            response,
+            "Gemini is busy right now. Nothing was changed. Please try again in a minute.",
+        )
+        self.assertContains(response, "10 hammers")
+        self.assertEqual(self.client.session["interaction_id"], "id-1")
 
 
 class StartOverTests(TestCase):

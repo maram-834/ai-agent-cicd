@@ -67,7 +67,7 @@ The app runs without any of these. Set them with `-e NAME=value` in `docker run`
 | `DJANGO_DEBUG` | off | `true` shows detailed error pages. Never use it on a public server |
 | `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1]` | Comma-separated host names the app answers to. Needed to open it from another address, but read the limitations below first |
 
-If the agent fails, the user sees a general message and the details go to the log (`docker logs CONTAINER_NAME`).
+If Gemini is busy, the app retries for up to about 30 seconds. If the agent still fails, the user is told what changed in the stock, if anything, and the details go to the log (`docker logs CONTAINER_NAME`).
 
 ## Limitations
 
